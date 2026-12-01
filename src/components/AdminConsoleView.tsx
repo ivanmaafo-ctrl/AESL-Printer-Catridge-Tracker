@@ -66,6 +66,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
   const [branchDrafts, setBranchDrafts] = useState<Record<string, { name: string; code: string; city: string; address: string }>>({});
   const [confirmDeleteBranchId, setConfirmDeleteBranchId] = useState<string | null>(null);
   const [confirmDeleteCartridgeId, setConfirmDeleteCartridgeId] = useState<string | null>(null);
+  const [recentlySavedId, setRecentlySavedId] = useState<string | null>(null);
 
   const [activeAdminTab, setActiveAdminTab] = useState<'inventory' | 'branches' | 'backup' | 'netlify' | 'users'>('inventory');
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -122,10 +123,11 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
 
   const handleStockDraftChange = (id: string, field: 'stock' | 'threshold' | 'spec', value: string | number) => {
     setStockDrafts((prev) => {
+      const cart = cartridges.find((c) => c.id === id);
       const current = prev[id] || {
-        stock: cartridges.find((c) => c.id === id)?.centralStock || 0,
-        threshold: cartridges.find((c) => c.id === id)?.minThreshold || 15,
-        spec: cartridges.find((c) => c.id === id)?.specification || '',
+        stock: cart?.centralStock || 0,
+        threshold: cart?.minThreshold !== undefined ? cart.minThreshold : 15,
+        spec: cart?.specification || '',
       };
       return {
         ...prev,
@@ -137,6 +139,13 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
     });
   };
 
+  const markRecentlySaved = (id: string) => {
+    setRecentlySavedId(id);
+    setTimeout(() => {
+      setRecentlySavedId((prev) => (prev === id ? null : prev));
+    }, 2500);
+  };
+
   const handleSaveCartridge = (id: string) => {
     const cart = cartridges.find((c) => c.id === id);
     if (!cart) return;
@@ -145,9 +154,46 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
       threshold: cart.minThreshold !== undefined ? cart.minThreshold : 15,
       spec: cart.specification || '',
     };
-    directUpdateStock(id, draft.stock, draft.threshold);
-    updateCartridge(id, { specification: draft.spec });
-    showToast('success', 'Changes saved successfully to master database.');
+    const nextStock = Math.max(0, Number(draft.stock) || 0);
+    const nextThreshold = Math.max(1, Number(draft.threshold) || 15);
+    const nextSpec = draft.spec !== undefined ? String(draft.spec) : cart.specification || '';
+
+    // Single atomic update so stock, threshold, and specification are all saved together
+    updateCartridge(id, {
+      centralStock: nextStock,
+      minThreshold: nextThreshold,
+      specification: nextSpec,
+    });
+
+    setStockDrafts((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+
+    markRecentlySaved(id);
+    showToast('success', `Saved ${cart.model} (${nextStock} in office, trigger: ${nextThreshold}).`);
+  };
+
+  const handleSaveAllCartridges = () => {
+    const draftIds = Object.keys(stockDrafts);
+    if (draftIds.length === 0) {
+      showToast('success', 'All cartridge inventory records are up to date.');
+      return;
+    }
+    draftIds.forEach((id) => {
+      const cart = cartridges.find((c) => c.id === id);
+      const draft = stockDrafts[id];
+      if (!cart || !draft) return;
+      updateCartridge(id, {
+        centralStock: Math.max(0, Number(draft.stock) || 0),
+        minThreshold: Math.max(1, Number(draft.threshold) || 15),
+        specification: draft.spec !== undefined ? String(draft.spec) : cart.specification || '',
+      });
+    });
+    setStockDrafts({});
+    markRecentlySaved('all-cartridges');
+    showToast('success', `Saved changes across ${draftIds.length} cartridge model(s).`);
   };
 
   const startEditBranch = (b: Branch) => {
@@ -173,18 +219,19 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
       address: b.address,
     };
     updateBranch(id, {
-      name: draft.name,
-      code: draft.code,
-      city: draft.city,
-      address: draft.address,
+      name: draft.name.trim() || b.name,
+      code: draft.code.trim() || b.code,
+      city: draft.city.trim(),
+      address: draft.address.trim(),
     });
     setEditingBranchId(null);
-    showToast('success', 'Branch details updated.');
+    markRecentlySaved(id);
+    showToast('success', `Saved updates for ${draft.name || b.name}.`);
   };
 
   const showToast = (type: 'success' | 'error', message: string) => {
     setNotification({ type, message });
-    setTimeout(() => setNotification(null), 3000);
+    setTimeout(() => setNotification(null), 3500);
   };
 
   const handleDownloadBackup = () => {
@@ -340,20 +387,26 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
       </section>
 
       {notification && (
-        <div
-          className={`p-3.5 rounded-2xl text-xs font-semibold flex items-center gap-2 animate-in fade-in duration-150 ${
-            notification.type === 'success'
-              ? 'bg-[#EFF6FF] dark:bg-blue-500/15 text-blue-900 dark:text-sky-200 border border-blue-200 dark:border-blue-500/30'
-              : 'bg-rose-50 dark:bg-rose-500/15 text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-500/30'
-          }`}
-        >
-          {notification.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 text-blue-600 dark:text-sky-400 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          )}
-          <span>{notification.message}</span>
-        </div>
+        <>
+          <div
+            className={`p-3.5 rounded-2xl text-xs font-semibold flex items-center gap-2 animate-in fade-in duration-150 ${
+              notification.type === 'success'
+                ? 'bg-[#EFF6FF] dark:bg-blue-500/15 text-blue-900 dark:text-sky-200 border border-blue-200 dark:border-blue-500/30'
+                : 'bg-rose-50 dark:bg-rose-500/15 text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-500/30'
+            }`}
+          >
+            {notification.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 text-blue-600 dark:text-sky-400 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            )}
+            <span>{notification.message}</span>
+          </div>
+          <div className="fixed bottom-5 right-5 z-50 px-4 py-3 rounded-2xl shadow-xl bg-[#0B0F17] dark:bg-sky-400 text-white dark:text-[#06090F] text-xs sm:text-sm font-bold flex items-center gap-2 border border-white/15">
+            <CheckCircle2 className="w-4 h-4 text-sky-400 dark:text-[#06090F] shrink-0" />
+            <span>{notification.message}</span>
+          </div>
+        </>
       )}
 
       {/* Tab 1: Master Inventory Matrix */}
@@ -369,13 +422,43 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
               </p>
             </div>
 
-            <button
-              onClick={onOpenAddCartridge}
-              className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white dark:text-[#06090F] bg-[#0B0F17] dark:bg-sky-400 rounded-full hover:bg-slate-800 dark:hover:bg-sky-300 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add New Cartridge SKU</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSaveAllCartridges}
+                className={`min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-full transition-colors cursor-pointer whitespace-nowrap ${
+                  recentlySavedId === 'all-cartridges'
+                    ? 'bg-emerald-600 text-white'
+                    : Object.keys(stockDrafts).length > 0
+                    ? 'bg-blue-600 text-white hover:bg-blue-700 shadow-xs'
+                    : 'bg-white dark:bg-white/10 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-white/15 hover:bg-slate-50'
+                }`}
+              >
+                {recentlySavedId === 'all-cartridges' ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>All Saved ✓</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-4 h-4" />
+                    <span>
+                      Save All Changes
+                      {Object.keys(stockDrafts).length > 0 ? ` (${Object.keys(stockDrafts).length})` : ''}
+                    </span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenAddCartridge}
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white dark:text-[#06090F] bg-[#0B0F17] dark:bg-sky-400 rounded-full hover:bg-slate-800 dark:hover:bg-sky-300 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add New Cartridge SKU</span>
+              </button>
+            </div>
           </div>
 
           {cartridges.length === 0 ? (
@@ -492,11 +575,27 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
 
                       <div className="flex items-center gap-2 pt-0.5">
                         <button
+                          type="button"
                           onClick={() => handleSaveCartridge(cart.id)}
-                          className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold text-white dark:text-[#06090F] bg-[#0B0F17] dark:bg-sky-400 hover:bg-slate-800 dark:hover:bg-sky-300 rounded-full transition-colors cursor-pointer"
+                          className={`flex-1 min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-full transition-colors cursor-pointer ${
+                            recentlySavedId === cart.id
+                              ? 'bg-emerald-600 text-white'
+                              : stockDrafts[cart.id]
+                              ? 'bg-blue-600 text-white hover:bg-blue-700'
+                              : 'text-white dark:text-[#06090F] bg-[#0B0F17] dark:bg-sky-400 hover:bg-slate-800 dark:hover:bg-sky-300'
+                          }`}
                         >
-                          <Save className="w-3.5 h-3.5" />
-                          <span>Save Changes</span>
+                          {recentlySavedId === cart.id ? (
+                            <>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Saved ✓</span>
+                            </>
+                          ) : (
+                            <>
+                              <Save className="w-3.5 h-3.5" />
+                              <span>Save Changes</span>
+                            </>
+                          )}
                         </button>
 
                         {confirmDeleteCartridgeId === cart.id ? (
@@ -646,11 +745,27 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                           <td className="py-3 px-4 text-right">
                             <div className="flex items-center justify-end gap-1.5">
                               <button
+                                type="button"
                                 onClick={() => handleSaveCartridge(cart.id)}
-                                className="inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-white dark:text-[#06090F] bg-[#0B0F17] dark:bg-sky-400 hover:bg-slate-800 dark:hover:bg-sky-300 rounded-full transition-colors cursor-pointer"
+                                className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold rounded-full transition-colors cursor-pointer ${
+                                  recentlySavedId === cart.id
+                                    ? 'bg-emerald-600 text-white'
+                                    : stockDrafts[cart.id]
+                                    ? 'bg-blue-600 text-white hover:bg-blue-700 shadow-xs'
+                                    : 'text-white dark:text-[#06090F] bg-[#0B0F17] dark:bg-sky-400 hover:bg-slate-800 dark:hover:bg-sky-300'
+                                }`}
                               >
-                                <Save className="w-3 h-3" />
-                                <span>Save</span>
+                                {recentlySavedId === cart.id ? (
+                                  <>
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>Saved ✓</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Save className="w-3 h-3" />
+                                    <span>Save</span>
+                                  </>
+                                )}
                               </button>
 
                                 {confirmDeleteCartridgeId === cart.id ? (
@@ -1042,6 +1157,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                               <div className="flex items-center justify-end gap-1.5">
                                 {isEditing ? (
                                   <button
+                                    type="button"
                                     onClick={() => handleSaveBranch(b.id)}
                                     className="inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-white dark:text-[#06090F] bg-blue-600 dark:bg-sky-400 hover:bg-blue-700 rounded-full transition-colors cursor-pointer"
                                   >
@@ -1050,25 +1166,59 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                                   </button>
                                 ) : (
                                   <button
+                                    type="button"
                                     onClick={() => startEditBranch(b)}
-                                    className="inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 rounded-full transition-colors cursor-pointer"
+                                    className={`inline-flex items-center gap-1 px-3 py-1 text-xs font-semibold rounded-full transition-colors cursor-pointer ${
+                                      recentlySavedId === b.id
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15'
+                                    }`}
                                   >
-                                    <Edit2 className="w-3 h-3" />
-                                    <span>Edit</span>
+                                    {recentlySavedId === b.id ? (
+                                      <>
+                                        <CheckCircle2 className="w-3 h-3" />
+                                        <span>Saved ✓</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Edit2 className="w-3 h-3" />
+                                        <span>Edit</span>
+                                      </>
+                                    )}
                                   </button>
                                 )}
 
-                                <button
-                                  onClick={() => {
-                                    if (window.confirm(`Delete ${b.name}?`)) {
-                                      deleteBranch(b.id);
-                                      showToast('success', 'Branch deleted.');
-                                    }
-                                  }}
-                                  className="p-1.5 text-slate-300 dark:text-slate-600 hover:text-rose-600 dark:hover:text-rose-400 rounded-lg transition-colors cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                {confirmDeleteBranchId === b.id ? (
+                                  <span className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        deleteBranch(b.id);
+                                        setConfirmDeleteBranchId(null);
+                                        showToast('success', 'Branch deleted.');
+                                      }}
+                                      className="px-2 py-0.5 bg-rose-600 text-white rounded-full font-bold text-[10px] cursor-pointer"
+                                    >
+                                      Confirm
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteBranchId(null)}
+                                      className="px-1 py-0.5 text-slate-500 text-[10px] cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteBranchId(b.id)}
+                                    className="p-1.5 text-slate-300 dark:text-slate-600 hover:text-rose-600 dark:hover:text-rose-400 rounded-lg transition-colors cursor-pointer"
+                                    aria-label={`Delete ${b.name}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>

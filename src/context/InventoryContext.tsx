@@ -374,154 +374,6 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     };
 
-    const runCatalogSyncIfNeeded = async (docsMap: Map<string, any>) => {
-      if (seededRef.current) return;
-
-      const needsWarehouseV3Sync = !docsMap.has('cart-1106a');
-      const d1107Existing = docsMap.get('cart-1107a');
-      const needsSpecCleanup =
-        isAdmin &&
-        typeof d1107Existing?.specification === 'string' &&
-        d1107Existing.specification.includes('Currently Finished');
-
-      if (!needsWarehouseV3Sync && !needsSpecCleanup) return;
-      seededRef.current = true;
-
-      try {
-        const batchSync = writeBatch(db);
-        let opCount = 0;
-
-        const sku1106a = INITIAL_CARTRIDGES.find((c) => c.id === 'cart-1106a');
-        const sku285a = INITIAL_CARTRIDGES.find((c) => c.id === 'cart-285a');
-        const sku1107a = INITIAL_CARTRIDGES.find((c) => c.id === 'cart-1107a');
-        const sku1500a = INITIAL_CARTRIDGES.find((c) => c.id === 'cart-1500a');
-        const skuExv14 = INITIAL_CARTRIDGES.find((c) => c.id === 'cart-exv14');
-
-        if (needsWarehouseV3Sync) {
-          // 1. Add W1106A (10 units) — also serves as the shared Firestore marker that v3 sync has run
-          if (sku1106a && !docsMap.has('cart-1106a')) {
-            batchSync.set(doc(db, 'cartridges', 'cart-1106a'), buildCartridgeDoc(sku1106a, uid));
-            opCount += 1;
-          }
-
-          // 2. Update W1107A -> 15 units
-          if (sku1107a) {
-            if (docsMap.has('cart-1107a')) {
-              batchSync.update(
-                doc(db, 'cartridges', 'cart-1107a'),
-                isAdmin
-                  ? {
-                      centralStock: 15,
-                      minThreshold: 20,
-                      isBestSeller: true,
-                      specification: sku1107a.specification,
-                      notes: sku1107a.notes,
-                      updatedByUid: uid,
-                      updatedAt: serverTimestamp(),
-                    }
-                  : {
-                      centralStock: 15,
-                      updatedByUid: uid,
-                      updatedAt: serverTimestamp(),
-                    }
-              );
-              opCount += 1;
-            } else {
-              batchSync.set(doc(db, 'cartridges', 'cart-1107a'), buildCartridgeDoc(sku1107a, uid));
-              opCount += 1;
-            }
-          }
-
-          // 3. Update W1500A -> 52 units
-          if (sku1500a) {
-            if (docsMap.has('cart-1500a')) {
-              batchSync.update(
-                doc(db, 'cartridges', 'cart-1500a'),
-                isAdmin
-                  ? {
-                      centralStock: 52,
-                      minThreshold: 20,
-                      isBestSeller: true,
-                      specification: sku1500a.specification,
-                      notes: sku1500a.notes,
-                      updatedByUid: uid,
-                      updatedAt: serverTimestamp(),
-                    }
-                  : {
-                      centralStock: 52,
-                      updatedByUid: uid,
-                      updatedAt: serverTimestamp(),
-                    }
-              );
-              opCount += 1;
-            } else {
-              batchSync.set(doc(db, 'cartridges', 'cart-1500a'), buildCartridgeDoc(sku1500a, uid));
-              opCount += 1;
-            }
-          }
-
-          // 4. Update CE285A -> 1 unit
-          if (sku285a) {
-            if (docsMap.has('cart-285a')) {
-              batchSync.update(
-                doc(db, 'cartridges', 'cart-285a'),
-                isAdmin
-                  ? {
-                      centralStock: 1,
-                      isBestSeller: true,
-                      specification: sku285a.specification,
-                      notes: sku285a.notes,
-                      updatedByUid: uid,
-                      updatedAt: serverTimestamp(),
-                    }
-                  : {
-                      centralStock: 1,
-                      updatedByUid: uid,
-                      updatedAt: serverTimestamp(),
-                    }
-              );
-              opCount += 1;
-            } else {
-              batchSync.set(doc(db, 'cartridges', 'cart-285a'), buildCartridgeDoc(sku285a, uid));
-              opCount += 1;
-            }
-          }
-
-          // Preserve EXV14 threshold adjustment if still at 15
-          if (isAdmin && skuExv14 && docsMap.has('cart-exv14')) {
-            const dExv14 = docsMap.get('cart-exv14');
-            if (dExv14.minThreshold === 15) {
-              batchSync.update(doc(db, 'cartridges', 'cart-exv14'), {
-                minThreshold: 5,
-                notes: skuExv14.notes,
-                updatedByUid: uid,
-                updatedAt: serverTimestamp(),
-              });
-              opCount += 1;
-            }
-          }
-        } else if (needsSpecCleanup && sku1107a) {
-          batchSync.update(doc(db, 'cartridges', 'cart-1107a'), {
-            specification: sku1107a.specification,
-            updatedByUid: uid,
-            updatedAt: serverTimestamp(),
-          });
-          opCount += 1;
-        }
-
-        if (opCount > 0) {
-          await batchSync.commit();
-        }
-        try {
-          localStorage.setItem('aesl_catalog_v3_synced', 'true');
-        } catch {
-          // ignore storage errors
-        }
-      } catch (err) {
-        console.warn('Catalog sync skipped or handled:', err);
-      }
-    };
-
     const qCart = query(collection(db, 'cartridges'), where('orgId', '==', 'aesl'));
     const qBranch = query(collection(db, 'branches'), where('orgId', '==', 'aesl'));
     const qDispatch = query(collection(db, 'dispatches'), where('orgId', '==', 'aesl'));
@@ -531,10 +383,8 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const unsubCart = onSnapshot(
       qCart,
       (snap) => {
-        const docsMap = new Map<string, any>();
         const items: CartridgeSKU[] = snap.docs.map((d) => {
           const data = d.data() as any;
-          docsMap.set(d.id, data);
           createdAtCacheRef.current[`cartridges/${d.id}`] = data.createdAt;
           return {
             id: d.id,
@@ -563,8 +413,6 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           latestCartServerEmpty = snap.empty;
           if (snap.empty) {
             void trySeedWhenBothEmpty();
-          } else {
-            void runCatalogSyncIfNeeded(docsMap);
           }
         }
       },
@@ -1056,82 +904,83 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const addCartridge = (cartridge: Omit<CartridgeSKU, 'id'>) => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
+    const uid = auth.currentUser?.uid || currentUser?.uid || 'admin';
     const newId = `cart-${Date.now()}`;
     const newCart: CartridgeSKU = {
       ...cartridge,
       minThreshold: cartridge.minThreshold !== undefined ? cartridge.minThreshold : 15,
       id: newId,
     };
-    setDoc(doc(db, 'cartridges', newId), buildCartridgeDoc(newCart, uid)).catch((err) =>
+    setCartridges((prev) => [...prev, newCart].sort((a, b) => a.sku.localeCompare(b.sku)));
+    setDoc(doc(db, 'cartridges', newId), buildCartridgeDoc(newCart, uid), { merge: true }).catch((err) =>
       handleFirestoreError(err, OperationType.CREATE, `cartridges/${newId}`)
     );
   };
 
   const updateCartridge = (id: string, updates: Partial<CartridgeSKU>) => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
+    const uid = auth.currentUser?.uid || currentUser?.uid || 'admin';
     const current = cartridges.find((c) => c.id === id);
     if (!current) return;
     const merged: CartridgeSKU = { ...current, ...updates, id };
+    setCartridges((prev) => prev.map((c) => (c.id === id ? merged : c)));
     const createdAtVal = createdAtCacheRef.current[`cartridges/${id}`] || serverTimestamp();
-    setDoc(doc(db, 'cartridges', id), buildCartridgeDoc(merged, uid, createdAtVal)).catch((err) =>
+    setDoc(doc(db, 'cartridges', id), buildCartridgeDoc(merged, uid, createdAtVal), { merge: true }).catch((err) =>
       handleFirestoreError(err, OperationType.UPDATE, `cartridges/${id}`)
     );
   };
 
   const deleteCartridge = (id: string) => {
+    setCartridges((prev) => prev.filter((c) => c.id !== id));
     deleteDoc(doc(db, 'cartridges', id)).catch((err) =>
       handleFirestoreError(err, OperationType.DELETE, `cartridges/${id}`)
     );
   };
 
   const addBranch = (branch: Omit<Branch, 'id'>) => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
+    const uid = auth.currentUser?.uid || currentUser?.uid || 'admin';
     const newId = `branch-${Date.now()}`;
     const newBranch: Branch = {
       ...branch,
       id: newId,
     };
-    setDoc(doc(db, 'branches', newId), buildBranchDoc(newBranch, uid)).catch((err) =>
+    setBranches((prev) => [...prev, newBranch]);
+    setDoc(doc(db, 'branches', newId), buildBranchDoc(newBranch, uid), { merge: true }).catch((err) =>
       handleFirestoreError(err, OperationType.CREATE, `branches/${newId}`)
     );
   };
 
   const updateBranch = (id: string, updates: Partial<Branch>) => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
+    const uid = auth.currentUser?.uid || currentUser?.uid || 'admin';
     const current = branches.find((b) => b.id === id);
     if (!current) return;
     const merged: Branch = { ...current, ...updates, id };
+    setBranches((prev) => prev.map((b) => (b.id === id ? merged : b)));
     const createdAtVal = createdAtCacheRef.current[`branches/${id}`] || serverTimestamp();
-    setDoc(doc(db, 'branches', id), buildBranchDoc(merged, uid, createdAtVal)).catch((err) =>
+    setDoc(doc(db, 'branches', id), buildBranchDoc(merged, uid, createdAtVal), { merge: true }).catch((err) =>
       handleFirestoreError(err, OperationType.UPDATE, `branches/${id}`)
     );
   };
 
   const deleteBranch = (id: string) => {
+    setBranches((prev) => prev.filter((b) => b.id !== id));
     deleteDoc(doc(db, 'branches', id)).catch((err) =>
       handleFirestoreError(err, OperationType.DELETE, `branches/${id}`)
     );
   };
 
   const directUpdateStock = (cartridgeId: string, inOfficeStock: number, minThreshold?: number) => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
     const target = cartridges.find((c) => c.id === cartridgeId);
     if (!target) return;
-    updateDoc(doc(db, 'cartridges', cartridgeId), {
+    updateCartridge(cartridgeId, {
       centralStock: Math.max(0, inOfficeStock),
       minThreshold: minThreshold !== undefined ? Math.max(1, minThreshold) : target.minThreshold,
-      updatedByUid: uid,
-      updatedAt: serverTimestamp(),
-    }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `cartridges/${cartridgeId}`));
+    });
   };
 
   const directAdjustBranchDispatched = (dispatchId: string, quantity: number, status: DispatchStatus) => {
+    setDispatches((prev) =>
+      prev.map((d) => (d.id === dispatchId ? { ...d, quantity: Math.max(1, quantity), status } : d))
+    );
     updateDoc(doc(db, 'dispatches', dispatchId), {
       quantity: Math.max(1, quantity),
       status,
@@ -1140,6 +989,7 @@ export const InventoryProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   };
 
   const deleteDispatch = (dispatchId: string) => {
+    setDispatches((prev) => prev.filter((d) => d.id !== dispatchId));
     deleteDoc(doc(db, 'dispatches', dispatchId)).catch((err) =>
       handleFirestoreError(err, OperationType.DELETE, `dispatches/${dispatchId}`)
     );
